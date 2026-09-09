@@ -258,28 +258,50 @@ export function pMapIterable(
 
 			trySpawn();
 
-			while (promises.length > 0) {
-				const result = await promises[0]; // eslint-disable-line no-await-in-loop
-				const {done, value} = result;
+			let isIteratorDone = false;
+			let hasError = false;
 
-				promises.shift();
+			try {
+				while (promises.length > 0) {
+					const result = await promises[0]; // eslint-disable-line no-await-in-loop
+					const {done, value} = result;
 
-				if (Object.hasOwn(result, 'error')) {
-					throw result.error;
+					promises.shift();
+
+					if (Object.hasOwn(result, 'error')) {
+						throw result.error;
+					}
+
+					if (done) {
+						isIteratorDone = true;
+						return;
+					}
+
+					// Spawn if just dropped below backpressure limit and below the concurrency limit
+					trySpawn();
+
+					if (value === pMapSkip) {
+						continue;
+					}
+
+					yield value;
 				}
+			} catch (error) {
+				hasError = true;
+				throw error;
+			} finally {
+				isDone = true;
 
-				if (done) {
-					return;
+				if (!isIteratorDone) {
+					try {
+						await iterator.return?.();
+					} catch (error) {
+						if (!hasError) {
+							// Only replace a normal return, never an existing mapper error.
+							throw error; // eslint-disable-line no-unsafe-finally
+						}
+					}
 				}
-
-				// Spawn if just dropped below backpressure limit and below the concurrency limit
-				trySpawn();
-
-				if (value === pMapSkip) {
-					continue;
-				}
-
-				yield value;
 			}
 		},
 	};

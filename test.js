@@ -563,6 +563,82 @@ test('pMapIterable - empty', async t => {
 	t.deepEqual(await collectAsyncIterable(pMapIterable([], mapper)), []);
 });
 
+test('pMapIterable - closes the source when the consumer breaks', async t => {
+	let closed = false;
+	async function * source() {
+		try {
+			yield 1;
+			yield 2;
+			yield 3;
+		} finally {
+			await Promise.resolve();
+			closed = true;
+		}
+	}
+
+	for await (const value of pMapIterable(source(), value => value, {concurrency: 1})) { // eslint-disable-line no-unreachable-loop
+		t.is(value, 1);
+		break;
+	}
+
+	t.true(closed);
+});
+
+test('pMapIterable - closes the source when the mapper throws', async t => {
+	let closed = false;
+	function * source() {
+		try {
+			yield 1;
+			yield 2;
+		} finally {
+			closed = true;
+		}
+	}
+
+	await t.throwsAsync(collectAsyncIterable(pMapIterable(source(), () => {
+		throw new Error('mapper failed');
+	}, {concurrency: 1})), {message: 'mapper failed'});
+	t.true(closed);
+});
+
+test('pMapIterable - does not close an exhausted iterator', async t => {
+	let returnCalls = 0;
+	const iterator = [1][Symbol.iterator]();
+	iterator.return = () => {
+		returnCalls++;
+		return {done: true};
+	};
+
+	t.deepEqual(await collectAsyncIterable(pMapIterable(iterator, value => value)), [1]);
+	t.is(returnCalls, 0);
+});
+
+test('pMapIterable - preserves the mapper error if cleanup throws', async t => {
+	const iterator = [1, 2][Symbol.iterator]();
+	let returnCalls = 0;
+	iterator.return = () => {
+		returnCalls++;
+		throw new Error('cleanup failed');
+	};
+
+	await t.throwsAsync(collectAsyncIterable(pMapIterable(iterator, () => {
+		throw new Error('mapper failed');
+	}, {concurrency: 1})), {message: 'mapper failed'});
+	t.is(returnCalls, 1);
+});
+
+test('pMapIterable - reports cleanup errors on early return', async t => {
+	const iterator = [1, 2][Symbol.iterator]();
+	iterator.return = () => {
+		throw new Error('cleanup failed');
+	};
+
+	const mapped = pMapIterable(iterator, value => value, {concurrency: 1})[Symbol.asyncIterator]();
+
+	await mapped.next();
+	await t.throwsAsync(mapped.return(), {message: 'cleanup failed'});
+});
+
 test('pMapIterable - iterable that throws', async t => {
 	let isFirstNextCall = true;
 
