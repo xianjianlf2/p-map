@@ -45,6 +45,8 @@ Returns a `Promise` that is fulfilled when all promises in `input` and the ones 
 
 Returns an async iterable that streams each return value from `mapper` in order.
 
+Stopping iteration early closes the input iterator, if it provides a `return()` method. Mapper calls already in progress are not cancelled.
+
 ```js
 import {pMapIterable} from 'p-map';
 

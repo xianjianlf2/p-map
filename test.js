@@ -746,3 +746,92 @@ test('pMapIterable - pMapSkip', async t => {
 		2,
 	], async value => value)), [1, 2]);
 });
+
+for (const asynchronous of [false, true]) {
+	test(`pMapIterable - closes abandoned ${asynchronous ? 'async' : 'sync'} generators`, async t => {
+		let closed = false;
+		function * source() {
+			try {
+				yield 1;
+				yield 2;
+				yield 3;
+			} finally {
+				closed = true;
+			}
+		}
+
+		const input = asynchronous ? (async function * () {
+			yield * source();
+		})() : source();
+
+		for await (const value of pMapIterable(input, value => value, {concurrency: 1, backpressure: 1})) {
+			t.is(value, 1);
+			if (value === 1) {
+				break;
+			}
+		}
+
+		t.true(closed);
+	});
+}
+
+test('pMapIterable - closes the source on mapper failure without replacing the error', async t => {
+	const mapperError = new Error('mapper failed');
+	let closed = false;
+	const input = {
+		* [Symbol.iterator]() {
+			try {
+				yield 1;
+				yield 2;
+			} finally {
+				closed = true;
+				throw new Error('cleanup failed'); // eslint-disable-line no-unsafe-finally
+			}
+		},
+	};
+
+	await t.throwsAsync(collectAsyncIterable(pMapIterable(input, () => {
+		throw mapperError;
+	}, {concurrency: 1, backpressure: 1})), {is: mapperError});
+	t.true(closed);
+});
+
+test('pMapIterable - does not close a fully consumed source twice', async t => {
+	let value = 0;
+	let returns = 0;
+	const input = {
+		[Symbol.iterator]() {
+			return {
+				next() {
+					return value++ === 0 ? {value: 1, done: false} : {done: true};
+				},
+				return() {
+					returns++;
+					return {done: true};
+				},
+			};
+		},
+	};
+
+	t.deepEqual(await collectAsyncIterable(pMapIterable(input, value => value)), [1]);
+	t.is(returns, 0);
+});
+
+test('pMapIterable - reports cleanup failures when the consumer returns early', async t => {
+	const cleanupError = new Error('cleanup failed');
+	const input = {
+		[Symbol.iterator]() {
+			return {
+				next() {
+					return {value: 1, done: false};
+				},
+				return() {
+					throw cleanupError;
+				},
+			};
+		},
+	};
+	const iterator = pMapIterable(input, value => value, {concurrency: 1, backpressure: 1})[Symbol.asyncIterator]();
+	t.deepEqual(await iterator.next(), {value: 1, done: false});
+	await t.throwsAsync(iterator.return(), {is: cleanupError});
+});

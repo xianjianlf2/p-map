@@ -206,6 +206,8 @@ export function pMapIterable(
 			const promises = [];
 			let pendingPromisesCount = 0;
 			let isDone = false;
+			let isIterableDone = false;
+			let hasError = false;
 			let index = 0;
 
 			function trySpawn() {
@@ -222,6 +224,7 @@ export function pMapIterable(
 						const {done, value} = await iterator.next();
 
 						if (done) {
+							isIterableDone = true;
 							pendingPromisesCount--;
 							return {done: true};
 						}
@@ -256,30 +259,47 @@ export function pMapIterable(
 				promises.push(promise);
 			}
 
-			trySpawn();
-
-			while (promises.length > 0) {
-				const result = await promises[0]; // eslint-disable-line no-await-in-loop
-				const {done, value} = result;
-
-				promises.shift();
-
-				if (Object.hasOwn(result, 'error')) {
-					throw result.error;
-				}
-
-				if (done) {
-					return;
-				}
-
-				// Spawn if just dropped below backpressure limit and below the concurrency limit
+			try {
 				trySpawn();
 
-				if (value === pMapSkip) {
-					continue;
-				}
+				while (promises.length > 0) {
+					const result = await promises[0]; // eslint-disable-line no-await-in-loop
+					const {done, value} = result;
 
-				yield value;
+					promises.shift();
+
+					if (Object.hasOwn(result, 'error')) {
+						throw result.error;
+					}
+
+					if (done) {
+						return;
+					}
+
+					// Spawn if just dropped below backpressure limit and below the concurrency limit
+					trySpawn();
+
+					if (value === pMapSkip) {
+						continue;
+					}
+
+					yield value;
+				}
+			} catch (error) {
+				hasError = true;
+				throw error;
+			} finally {
+				isDone = true;
+				if (!isIterableDone) {
+					if (hasError) {
+						// Cleanup must not replace an error from the source or mapper.
+						try {
+							await iterator.return?.();
+						} catch {}
+					} else {
+						await iterator.return?.();
+					}
+				}
 			}
 		},
 	};
