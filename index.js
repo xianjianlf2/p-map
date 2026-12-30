@@ -625,37 +625,21 @@ async function closeIterator(iterator) {
 function createPuller(iterator) {
 	let isSourceDone = false;
 
-	// A sync iterable, like an array, answers right away, so `done` can be seen here. An async
-	// iterable is seen in the `then` below, as soon as its pull settles.
-	const markDone = item => {
-		if (item?.done) {
-			isSourceDone = true;
-		}
-	};
-
 	return () => {
 		if (isSourceDone) {
 			return {done: true};
 		}
 
 		const result = iterator.next();
-		markDone(result);
 
-		// A sync iterable, like an array, answers right away, so `done` has been read already and
-		// the result can go back untouched.
-		if (typeof result?.then !== 'function') {
-			return result;
+		// A sync source can report `done` before the caller resumes from `await`.
+		// For async pulls, both callers already stop pulling when they resume.
+		// Reading `done` in a separate promise reaction would read it twice and
+		// leave a rejection unhandled if its getter throws.
+		if (typeof result?.then !== 'function' && result?.done) {
+			isSourceDone = true;
 		}
 
-		// An async iterable settles later, so `done` is read off the pull once it does. That is a
-		// branch of its own, which leaves the caller awaiting the pull itself rather than a promise
-		// derived from it, so an async source does not pay an extra microtask per element. The
-		// rejection is handled here as well as by the caller, so a pull cannot escape as an
-		// unhandled rejection. A thenable that is not a promise is turned into one first, so it is
-		// subscribed to once, like `for await` does, while a native promise is returned as is.
-		const promise = Promise.resolve(result);
-		promise.then(markDone, () => {});
-
-		return promise;
+		return result;
 	};
 }

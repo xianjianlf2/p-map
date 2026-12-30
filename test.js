@@ -3715,6 +3715,54 @@ test('pMapIterable - does not call `return()` on an exhausted source iterator', 
 	t.is(returnCallCount, 0);
 });
 
+test('reads the completion state of an async pull only once', async t => {
+	const source = {
+		[Symbol.asyncIterator]() {
+			let index = 0;
+			return {
+				async next() {
+					const value = index++;
+					let read = false;
+					return {
+						value,
+						get done() {
+							if (read) {
+								throw new Error('Already read');
+							}
+
+							read = true;
+							return value === 1;
+						},
+					};
+				},
+			};
+		},
+	};
+
+	t.deepEqual(await pMap(source, value => value), [0]);
+	t.deepEqual(await collectAsyncIterable(pMapIterable(source, value => value)), [0]);
+});
+
+test('reports a throwing async completion getter only through the consumer', async t => {
+	const error = new Error('Source failed');
+	const source = {
+		[Symbol.asyncIterator]() {
+			return {
+				async next() {
+					return {
+						get done() {
+							throw error;
+						},
+					};
+				},
+			};
+		},
+	};
+
+	await t.throwsAsync(pMap(source, value => value), {is: error});
+	await t.throwsAsync(collectAsyncIterable(pMapIterable(source, value => value)), {is: error});
+});
+
 // A source like a queue may block in `next()` after reporting `done`, so pulling again would hang. `for await` never pulls after `done`.
 function exhaustibleSource(count) {
 	let index = 0;
